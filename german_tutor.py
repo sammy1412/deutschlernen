@@ -3,7 +3,6 @@ import json
 import random
 import re
 import sqlite3
-from pathlib import Path
 
 import anthropic
 import streamlit as st
@@ -11,7 +10,6 @@ from pypdf import PdfReader
 
 MODEL = "claude-sonnet-5-6"
 DB = "tutor.db"
-BOOK = Path(__file__).with_name("Schritte_plus_neu_B1_2.pdf")
 
 # PDF page numbers (not printed ones): Kursbuch, Arbeitsbuch, Lernwortschatz
 LESSONS = {
@@ -74,8 +72,8 @@ def run_tool(name, data):
 
 
 @st.cache_data
-def read_pages(first, last):
-    reader = PdfReader(BOOK)
+def read_pages(_book, book_id, first, last):
+    reader = PdfReader(_book)
     text = "\n".join(reader.pages[i].extract_text() or "" for i in range(first - 1, last))
     return "\n".join(l for l in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", l))
 
@@ -117,12 +115,13 @@ def normalize(text):
 
 st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
 st.title("B1 German Tutor")
-if not BOOK.exists():
-    st.error(f"Put {BOOK.name} in the same folder as this app.")
+book = st.sidebar.file_uploader("Your textbook (PDF)", type="pdf")
+if not book:
+    st.info("Upload your Schritte plus neu B1.2 PDF in the sidebar.")
     st.stop()
 lesson = st.sidebar.selectbox("Lektion", list(LESSONS))
 kb, ab, words = LESSONS[lesson]
-source = read_pages(*kb)
+source = read_pages(book, book.file_id, *kb)
 lecture_tab, chat_tab, card_tab, log_tab = st.tabs(["Lecture", "Tutor", "Flashcards", "Mistakes"])
 
 with lecture_tab:
@@ -133,7 +132,7 @@ with lecture_tab:
                 st.session_state[key] = generate(
                     "Write a lecture for this lesson: goals, key vocabulary, each grammar point "
                     "explained in English with German examples, useful phrases, then 5 exercises "
-                    "with answers at the end.", source + read_pages(*ab))
+                    "with answers at the end.", source + read_pages(book, book.file_id, *ab))
         except (anthropic.AnthropicError, TypeError) as e:
             st.error(f"API error: {e}")
     st.markdown(st.session_state.get(key, ""))
@@ -163,7 +162,7 @@ with card_tab:
             with st.spinner("Reading word list..."):
                 raw = generate(
                     'Pick 30 important words from this word list. Reply with only a JSON object '
-                    'mapping English meaning to German word (nouns with article).', read_pages(*words))
+                    'mapping English meaning to German word (nouns with article).', read_pages(book, book.file_id, *words))
                 st.session_state[key] = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
                 st.session_state.pop(f"card_{lesson}", None)
         except (anthropic.AnthropicError, TypeError, ValueError) as e:
