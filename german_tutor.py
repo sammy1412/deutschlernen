@@ -34,10 +34,10 @@ DRIVE_PDFS = {
     "film_transcripts": "1c8XZjmGElagWJ2-5kdmmjrwW0PLqgwHP",
 }
 
-DRIVE_AUDIO_FOLDERS = {
-    "Kursbuch Audio": "1LAlMfYQ3U3i2UygmN8NfKhGExE22Xl_H",
-    "Arbeitsbuch Audio": "14D7cOhQ8uUurCE7SpjV_j4wwvXcQCBza",
-}
+DRIVE_AUDIO_LINKS = [
+    ("Kursbuch Audio", "https://drive.google.com/drive/folders/1LAlMfYQ3U3i2UygmN8NfKhGExE22Xl_H"),
+    ("Arbeitsbuch Audio", "https://drive.google.com/drive/folders/14D7cOhQ8uUurCE7SpjV_j4wwvXcQCBza"),
+]
 
 SYSTEM = """You are a German tutor for a B1 learner.
 - Write B1-level German. Explain in English when helpful.
@@ -74,6 +74,7 @@ GEMINI_TOOLS = [
 ]
 
 GRAMMAR_PROMPT = """Write the Grammar section in clear, concise English (keep German only in examples and terms).
+Do NOT include a top-level Lektion title or welcome paragraph.
 For EVERY grammar point in the lesson, use this exact compact structure:
 
 ### <Number>. <German term> — <English meaning>
@@ -260,23 +261,53 @@ def normalize(text):
     return " ".join(w for w in words if w != "sich")
 
 
-def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
-    parts = lesson.split(" ", 1)
-    num = parts[0] if len(parts) > 1 else ""
-    title = parts[1] if len(parts) > 1 else lesson
+def strip_duplicate_lesson_header(markdown_text: str) -> str:
+    lines = markdown_text.splitlines()
+    if lines and re.match(r"^\s*#{1,3}\s*Lektion\s+\d+", lines[0], flags=re.IGNORECASE):
+        lines = lines[1:]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+    return "\n".join(lines).strip()
 
+
+def apply_ai_design_ui():
     st.markdown(
-        f"""
+        """
         <style>
-          .lesson-hero {{
-            max-width: 68ch;
-            padding: 1.15rem 1.35rem;
-            margin: 0.25rem 0 1.25rem 0;
+          :root {
+            --bg-surface: rgba(255, 255, 255, 0.025);
+            --border-subtle: rgba(255, 255, 255, 0.09);
+            --accent: #5ea3ff;
+            --der: #7cc4fa;
+            --die: #f78ca2;
+            --das: #74d6a8;
+          }
+          .block-container {
+            max-width: 960px;
+            padding-top: 1.75rem;
+            padding-bottom: 3rem;
+          }
+          [data-testid="stSidebar"] {
+            border-right: 1px solid var(--border-subtle);
+          }
+          .stTabs [data-baseweb="tab-list"] {
+            gap: 0.5rem;
+            border-bottom: 1px solid var(--border-subtle);
+          }
+          .stTabs [data-baseweb="tab"] {
+            padding: 0.55rem 0.9rem;
+            border-radius: 8px 8px 0 0;
+            font-weight: 500;
+          }
+          .lesson-hero {
+            max-width: 72ch;
+            padding: 1.25rem 1.45rem;
+            margin: 0.5rem 0 1.25rem 0;
             border-radius: 14px;
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid rgba(255, 255, 255, 0.09);
-          }}
-          .lesson-meta {{
+            background: linear-gradient(180deg, rgba(94, 163, 255, 0.07), var(--bg-surface));
+            border: 1px solid var(--border-subtle);
+          }
+          .lesson-meta {
             display: flex;
             align-items: center;
             gap: 0.5rem;
@@ -286,27 +317,58 @@ def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
             text-transform: uppercase;
             color: #9aa4b2;
             font-weight: 600;
-          }}
-          .lesson-pill {{
+          }
+          .lesson-pill {
             padding: 0.15rem 0.5rem;
             border-radius: 999px;
-            background: rgba(99, 179, 237, 0.14);
-            color: #90cdf4;
-          }}
-          .lesson-title {{
+            background: rgba(94, 163, 255, 0.16);
+            color: #9ecaff;
+          }
+          .lesson-title {
             margin: 0;
             font-size: clamp(1.6rem, 2.6vw, 2.2rem);
             line-height: 1.18;
             letter-spacing: -0.02em;
             font-weight: 700;
-          }}
-          .lesson-summary {{
+          }
+          .lesson-summary {
             margin: 0.55rem 0 0 0;
             font-size: 0.98rem;
             line-height: 1.5;
             color: #cbd5e1;
-          }}
+          }
+          .study-card {
+            max-width: 72ch;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-left: 3px solid var(--accent);
+            border-radius: 12px;
+            padding: 1.1rem 1.35rem;
+            margin: 0.75rem 0;
+          }
+          .gender-legend {
+            display: flex;
+            gap: 1rem;
+            font-size: 0.85rem;
+            color: #9aa4b2;
+            margin-bottom: 0.6rem;
+          }
+          .gender-der { color: var(--der); font-weight: 600; }
+          .gender-die { color: var(--die); font-weight: 600; }
+          .gender-das { color: var(--das); font-weight: 600; }
         </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
+    parts = lesson.split(" ", 1)
+    num = parts[0] if len(parts) > 1 else ""
+    title = parts[1] if len(parts) > 1 else lesson
+
+    st.markdown(
+        f"""
         <div class="lesson-hero">
           <div class="lesson-meta">
             <span class="lesson-pill">{level}</span>
@@ -320,7 +382,8 @@ def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
     )
 
 
-st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
+st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪", layout="wide")
+apply_ai_design_ui()
 st.title("B1 German Tutor")
 
 use_drive = st.sidebar.toggle("Load PDFs directly from Google Drive", value=True)
@@ -355,9 +418,12 @@ lecture_tab, chat_tab, card_tab, listen_tab, log_tab = st.tabs(
 
 with lecture_tab:
     render_lesson_header(lesson, summary=st.session_state.get(f"hook_{lesson}", ""))
-    key = f"lecture_{lesson}"
+    lecture_key = f"lecture_{lesson}"
+    vocab_key = f"vocab_{lesson}"
     ex_key = f"exercises_{lesson}"
-    if st.button("Create lecture"):
+
+    action_col, status_col = st.columns([1, 3], vertical_alignment="center")
+    if action_col.button("Create lecture", type="primary"):
         try:
             with st.spinner("Preparing lecture..."):
                 lesson_text = source + read_pages_from_bytes(book_bytes, *ab)
@@ -380,41 +446,76 @@ with lecture_tab:
                     vocab_text,
                 )
 
-                first_line = lecture_body.splitlines()[0].strip("#* ") if lecture_body.splitlines() else ""
+                lines = lecture_body.splitlines()
+                first_line = lines[0].strip("#* ") if lines else ""
+                body_without_hook = "\n".join(lines[1:]).strip() if len(lines) > 1 else lecture_body
                 st.session_state[f"hook_{lesson}"] = first_line[:180]
-                st.session_state[key] = (
-                    f"{lecture_body}\n\n## Complete Vocabulary (Lernwortschatz)\n\n{vocab_body}"
-                )
+                st.session_state[lecture_key] = strip_duplicate_lesson_header(body_without_hook)
+                st.session_state[vocab_key] = vocab_body
                 st.session_state[ex_key] = generate_exercises(lesson_text)
         except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"API error: {e}")
 
-    st.markdown(st.session_state.get(key, ""))
+    if lecture_key in st.session_state:
+        status_col.caption("Cached for this Lektion — switch sections below without re-generating.")
 
-    if ex_data := st.session_state.get(ex_key):
-        st.divider()
-        st.header("Exercises")
-        for i, ex in enumerate(ex_data.get("exercises", [])):
-            st.subheader(ex.get("title", f"Exercise {i + 1}"))
-            st.caption(ex.get("instruction", ""))
-            for j, item in enumerate(ex.get("items", [])):
-                w_key = f"{lesson}_ex_{i}_{j}"
-                if ex.get("type") == "choice":
-                    user_ans = st.selectbox(
-                        item["prompt"],
-                        ["— choose —"] + ex.get("options", []),
-                        key=w_key,
-                    )
-                else:
-                    user_ans = st.text_input(item["prompt"], key=w_key)
+    section = st.radio(
+        "Section",
+        ["Grammar & Notes", "Vocabulary", "Interactive Exercises"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
 
-                if st.button("Check", key=f"btn_{w_key}"):
-                    if not user_ans or user_ans == "— choose —":
-                        st.warning("Please enter or choose an answer first.")
-                    elif normalize(user_ans) == normalize(item["answer"]):
-                        st.success(f"Richtig! {item.get('explanation', '')}")
-                    else:
-                        st.error(f"Correct answer: **{item['answer']}** — {item.get('explanation', '')}")
+    if section == "Grammar & Notes":
+        content = st.session_state.get(lecture_key, "")
+        if content:
+            st.markdown(f'<div class="study-card">{content}</div>' if False else "")
+            st.markdown(content)
+        else:
+            st.info("Click **Create lecture** to generate the grammar guide, vocabulary, and exercises.")
+
+    elif section == "Vocabulary":
+        vocab = st.session_state.get(vocab_key, "")
+        if vocab:
+            st.markdown(
+                '<div class="gender-legend">'
+                '<span class="gender-der">der (masculine)</span>'
+                '<span class="gender-die">die (feminine)</span>'
+                '<span class="gender-das">das (neuter)</span>'
+                "</div>",
+                unsafe_allow_html=True,
+            )
+            st.markdown(vocab)
+        else:
+            st.info("Generate the lecture first to extract the full Lernwortschatz.")
+
+    else:
+        ex_data = st.session_state.get(ex_key)
+        if not ex_data:
+            st.info("Generate the lecture first to load interactive exercises.")
+        else:
+            for i, ex in enumerate(ex_data.get("exercises", [])):
+                with st.container(border=True):
+                    st.subheader(ex.get("title", f"Exercise {i + 1}"))
+                    st.caption(ex.get("instruction", ""))
+                    for j, item in enumerate(ex.get("items", [])):
+                        w_key = f"{lesson}_ex_{i}_{j}"
+                        if ex.get("type") == "choice":
+                            user_ans = st.selectbox(
+                                item["prompt"],
+                                ["— choose —"] + ex.get("options", []),
+                                key=w_key,
+                            )
+                        else:
+                            user_ans = st.text_input(item["prompt"], key=w_key)
+
+                        if st.button("Check", key=f"btn_{w_key}"):
+                            if not user_ans or user_ans == "— choose —":
+                                st.warning("Please enter or choose an answer first.")
+                            elif normalize(user_ans) == normalize(item["answer"]):
+                                st.success(f"Richtig! {item.get('explanation', '')}")
+                            else:
+                                st.error(f"Correct answer: **{item['answer']}** — {item.get('explanation', '')}")
 
 with chat_tab:
     mode = st.selectbox("Mode", ["Free chat", "Writing correction", "Oral exam practice"])
@@ -437,7 +538,7 @@ with chat_tab:
 
 with card_tab:
     key = f"cards_{lesson}"
-    if st.button("Load words from book"):
+    if st.button("Load words from book", type="primary"):
         try:
             with st.spinner("Reading word list..."):
                 raw = generate(
@@ -451,29 +552,37 @@ with card_tab:
                 st.session_state.pop(f"card_{lesson}", None)
         except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"Could not load words: {e}")
+
     if cards := st.session_state.get(key):
         card = st.session_state.setdefault(f"card_{lesson}", random.choice(list(cards)))
-        st.subheader(card)
-        answer = st.text_input("German (with article)", key=f"answer_{lesson}_{card}")
-        if st.button("Check") and answer:
-            if normalize(answer) == normalize(cards[card]):
-                st.success(f"Richtig: {cards[card]}")
-            else:
-                st.error(f"Answer: {cards[card]}")
-        if st.button("Next card"):
-            st.session_state[f"card_{lesson}"] = random.choice([c for c in cards if c != card] or [card])
-            st.rerun()
+        with st.container(border=True):
+            st.markdown(
+                '<div class="gender-legend">'
+                '<span class="gender-der">der</span>'
+                '<span class="gender-die">die</span>'
+                '<span class="gender-das">das</span>'
+                "</div>",
+                unsafe_allow_html=True,
+            )
+            st.subheader(card)
+            answer = st.text_input("German (with article)", key=f"answer_{lesson}_{card}")
+            c1, c2 = st.columns(2)
+            if c1.button("Check") and answer:
+                if normalize(answer) == normalize(cards[card]):
+                    st.success(f"Richtig: {cards[card]}")
+                else:
+                    st.error(f"Answer: {cards[card]}")
+            if c2.button("Next card"):
+                st.session_state[f"card_{lesson}"] = random.choice([c for c in cards if c != card] or [card])
+                st.rerun()
 
 with listen_tab:
     render_lesson_header(lesson, summary="Audio folders, transcripts & answer keys (filtered to this Lektion)")
 
     st.subheader("Audio Folders & Tracks")
-    cols = st.columns(len(DRIVE_AUDIO_FOLDERS))
-    for col, (label, url) in zip(cols, [
-        ("Kursbuch Audio", "https://drive.google.com/drive/folders/1LAlMfYQ3U3i2UygmN8NfKhGExE22Xl_H"),
-        ("Arbeitsbuch Audio", "https://drive.google.com/drive/folders/14D7cOhQ8uUurCE7SpjV_j4wwvXcQCBza"),
-    ]):
-        col.link_button(f"Open {label}", url)
+    cols = st.columns(len(DRIVE_AUDIO_LINKS))
+    for col, (label, url) in zip(cols, DRIVE_AUDIO_LINKS):
+        col.link_button(f"Open {label}", url, use_container_width=True)
 
     if audio_files:
         selected = st.selectbox("Choose uploaded track", audio_files, format_func=lambda f: f.name)
@@ -503,6 +612,12 @@ with listen_tab:
 with log_tab:
     rows = query("SELECT topic, original, correction FROM mistakes ORDER BY rowid DESC")
     if rows:
-        st.dataframe([dict(zip(["Topic", "You wrote", "Correct"], r)) for r in rows])
+        topics = [r[0] for r in rows]
+        top_topic = max(set(topics), key=topics.count)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Saved mistakes", len(rows))
+        m2.metric("Most common topic", top_topic)
+        m3.metric("Distinct topics", len(set(topics)))
+        st.dataframe([dict(zip(["Topic", "You wrote", "Correct"], r)) for r in rows], use_container_width=True)
     else:
         st.info("No mistakes saved yet.")
