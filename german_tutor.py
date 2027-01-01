@@ -1,12 +1,13 @@
 import json
+import os
 import random
 import re
 import sqlite3
 
 from google import genai
 from google.genai import errors, types
-import streamlit as st
 from pypdf import PdfReader
+import streamlit as st
 
 MODEL = "gemini-3.5-flash-lite"
 DB = "tutor.db"
@@ -56,6 +57,23 @@ GEMINI_TOOLS = [
     )
 ]
 
+GRAMMAR_PROMPT = """Write the Grammar section in clear, concise English (keep German only in examples and terms).
+For EVERY grammar point in the lesson, use this exact compact structure:
+
+### <Number>. <German term> — <English meaning>
+- **Core use:** One short sentence.
+- **Word order / form:** Exact formula (e.g., `falls + [S ... V_end], [V_finite + S ...]`).
+- **All uses & nuances:** Bullet every real use, register note, tense pairing, or trap (e.g., main-clause-first vs. subordinate-clause-first, negation, pronouns, exceptions).
+- **Examples:**
+  - *Subordinate first:* `Falls du Zeit hast, helfe ich dir.` (If you have time, I'll help you.)
+  - *Main clause first:* `Ich helfe dir, falls du Zeit hast.`
+  - *Edge case / trap:* short contrast example (e.g., `je ... desto` + subject/pronoun order, or `falls` vs. `wenn` for repeated facts).
+
+Rules:
+- No long paragraphs.
+- Never skip word-order traps (like `Je mehr man übt, desto besser spricht man` — avoid mixing `man` and `du` in the same sentence).
+- Include a brief "Common mistakes" bullet if the textbook highlights one."""
+
 
 def query(sql, args=()):
     con = sqlite3.connect(DB)
@@ -82,9 +100,9 @@ def run_tool(name, data):
 def read_pages(_book, book_id, first, last):
     reader = PdfReader(_book)
     text = "\n".join(reader.pages[i].extract_text() or "" for i in range(first - 1, last))
-    return "\n".join(l for l in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", l))
+    return "\n".join(line for line in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", line))
 
-import os
+
 def get_client():
     raw_key = (
         st.secrets.get("GEMINI_API_KEY")
@@ -115,6 +133,32 @@ def generate(prompt, source, json_output=False):
         config=config,
     )
     return res.text or ""
+
+
+def generate_exercises(source):
+    prompt = (
+        "Create 3 B1-level interactive exercises based on this lesson. "
+        "Include a mix of:\n"
+        "- 'choice' (dropdown fill-in-the-blank with options)\n"
+        "- 'input' (text input fill-in-the-blank)\n\n"
+        "Return ONLY valid JSON matching this schema:\n"
+        "{\n"
+        '  "exercises": [\n'
+        "    {\n"
+        '      "title": "Exercise 1: Conjunctions",\n'
+        '      "instruction": "Fill in the correct conjunction.",\n'
+        '      "type": "choice",\n'
+        '      "options": ["während", "bevor", "nachdem"],\n'
+        '      "items": [\n'
+        '        {"prompt": "___ ich den Computer ausgeschaltet hatte, ging ich nach Hause.", '
+        '"answer": "nachdem", "explanation": "Earlier past action uses nachdem."}\n'
+        "      ]\n"
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+    raw = generate(prompt, source, json_output=True)
+    return json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
 
 
 def to_contents(history):
@@ -162,17 +206,6 @@ def normalize(text):
     words = text.lower().strip(" .!?").split()
     return " ".join(w for w in words if w != "sich")
 
-
-st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
-st.title("B1 German Tutor")
-book = st.sidebar.file_uploader("Your textbook (PDF)", type="pdf")
-if not book:
-    st.info("Upload your Schritte plus neu B1.2 PDF in the sidebar.")
-    st.stop()
-lesson = st.sidebar.selectbox("Lektion", list(LESSONS))
-kb, ab, words = LESSONS[lesson]
-source = read_pages(book, book.file_id, *kb)
-lecture_tab, chat_tab, card_tab, log_tab = st.tabs(["Lecture", "Tutor", "Flashcards", "Mistakes"])
 
 def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
     parts = lesson.split(" ", 1)
@@ -233,7 +266,20 @@ def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
         unsafe_allow_html=True,
     )
 
+
+st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
+st.title("B1 German Tutor")
+book = st.sidebar.file_uploader("Your textbook (PDF)", type="pdf")
+if not book:
+    st.info("Upload your Schritte plus neu B1.2 PDF in the sidebar.")
+    st.stop()
+lesson = st.sidebar.selectbox("Lektion", list(LESSONS))
+kb, ab, words = LESSONS[lesson]
+source = read_pages(book, book.file_id, *kb)
+lecture_tab, chat_tab, card_tab, log_tab = st.tabs(["Lecture", "Tutor", "Flashcards", "Mistakes"])
+
 with lecture_tab:
+    render_lesson_header(lesson, summary=st.session_state.get(f"hook_{lesson}", ""))
     key = f"lecture_{lesson}"
     ex_key = f"exercises_{lesson}"
     if st.button("Create lecture"):
@@ -243,23 +289,11 @@ with lecture_tab:
                 vocab_text = read_pages(book, book.file_id, *words)
 
                 lecture_body = generate(
-                    GRAMMAR_PROMPT = """Write the Grammar section in clear, concise English (keep German only in examples and terms).
-For EVERY grammar point in the lesson, use this exact compact structure:
-
-### <Number>. <German term> — <English meaning>
-- **Core use:** One short sentence.
-- **Word order / form:** Exact formula (e.g., `falls + [S ... V_end], [V_finite + S ...]`).
-- **All uses & nuances:** Bullet every real use, register note, tense pairing, or trap (e.g., main-clause-first vs. subordinate-clause-first, negation, pronouns, exceptions).
-- **Examples:**
-  - *Subordinate first:* `Falls du Zeit hast, helfe ich dir.` (If you have time, I'll help you.)
-  - *Main clause first:* `Ich helfe dir, falls du Zeit hast.`
-  - *Edge case / trap:* short contrast example (e.g., `je ... desto` + subject/pronoun order, or `falls` vs. `wenn` for repeated facts).
-
-Rules:
-- No long paragraphs.
-- Never skip word-order traps (like `Je mehr man übt, desto besser spricht man` — avoid mixing `man` and `du` in the same sentence).
-- Include a brief "Common mistakes" bullet if the textbook highlights one.""",
+                    "Write a lecture for this lesson: a 1-sentence focus hook on the first line, "
+                    "learning goals, useful phrases, and the grammar section below.\n\n"
+                    + GRAMMAR_PROMPT,
                     lesson_text,
+                    json_output=False,
                 )
                 vocab_body = generate(
                     "Extract ALL vocabulary words and phrases from this Lernwortschatz section. "
@@ -271,12 +305,41 @@ Rules:
                     vocab_text,
                 )
 
-                st.session_state[key] = f"{lecture_body}\n\n## 📚 Complete Vocabulary (Lernwortschatz)\n\n{vocab_body}"
+                first_line = lecture_body.splitlines()[0].strip("#* ") if lecture_body.splitlines() else ""
+                st.session_state[f"hook_{lesson}"] = first_line[:180]
+                st.session_state[key] = (
+                    f"{lecture_body}\n\n## Complete Vocabulary (Lernwortschatz)\n\n{vocab_body}"
+                )
                 st.session_state[ex_key] = generate_exercises(lesson_text)
         except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"API error: {e}")
 
     st.markdown(st.session_state.get(key, ""))
+
+    if ex_data := st.session_state.get(ex_key):
+        st.divider()
+        st.header("Exercises")
+        for i, ex in enumerate(ex_data.get("exercises", [])):
+            st.subheader(ex.get("title", f"Exercise {i + 1}"))
+            st.caption(ex.get("instruction", ""))
+            for j, item in enumerate(ex.get("items", [])):
+                w_key = f"{lesson}_ex_{i}_{j}"
+                if ex.get("type") == "choice":
+                    user_ans = st.selectbox(
+                        item["prompt"],
+                        ["— choose —"] + ex.get("options", []),
+                        key=w_key,
+                    )
+                else:
+                    user_ans = st.text_input(item["prompt"], key=w_key)
+
+                if st.button("Check", key=f"btn_{w_key}"):
+                    if not user_ans or user_ans == "— choose —":
+                        st.warning("Please enter or choose an answer first.")
+                    elif normalize(user_ans) == normalize(item["answer"]):
+                        st.success(f"Richtig! {item.get('explanation', '')}")
+                    else:
+                        st.error(f"Correct answer: **{item['answer']}** — {item.get('explanation', '')}")
 
 with chat_tab:
     mode = st.selectbox("Mode", ["Free chat", "Writing correction", "Oral exam practice"])
@@ -303,8 +366,9 @@ with card_tab:
         try:
             with st.spinner("Reading word list..."):
                 raw = generate(
-                    "Pick 30 important words from this word list. Reply with only a JSON object "
-                    "mapping English meaning to German word (nouns with article).",
+                    "Extract ALL vocabulary words and phrases from this Lernwortschatz word list. "
+                    "Do not skip any entries. Reply with only a JSON object mapping English meaning "
+                    "to German word (nouns with article).",
                     read_pages(book, book.file_id, *words),
                     json_output=True,
                 )
