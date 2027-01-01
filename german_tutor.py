@@ -103,6 +103,19 @@ def read_pages(_book, book_id, first, last):
     return "\n".join(line for line in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", line))
 
 
+@st.cache_data
+def extract_lesson_section(_pdf_file, file_id, lesson_num: int):
+    """Read a Lösungen/Transkripte PDF and slice only the selected Lektion."""
+    reader = PdfReader(_pdf_file)
+    full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    cleaned = "\n".join(
+        line for line in full_text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", line)
+    )
+    pattern = rf"(Lektion\s+{lesson_num}\b.*?)(?=Lektion\s+{lesson_num + 1}\b|\Z)"
+    match = re.search(pattern, cleaned, flags=re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else cleaned
+
+
 def get_client():
     raw_key = (
         st.secrets.get("GEMINI_API_KEY")
@@ -269,14 +282,28 @@ def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
 
 st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
 st.title("B1 German Tutor")
+
 book = st.sidebar.file_uploader("Your textbook (PDF)", type="pdf")
 if not book:
     st.info("Upload your Schritte plus neu B1.2 PDF in the sidebar.")
     st.stop()
+
 lesson = st.sidebar.selectbox("Lektion", list(LESSONS))
+lesson_num = int(lesson.split()[0])
 kb, ab, words = LESSONS[lesson]
 source = read_pages(book, book.file_id, *kb)
-lecture_tab, chat_tab, card_tab, log_tab = st.tabs(["Lecture", "Tutor", "Flashcards", "Mistakes"])
+
+with st.sidebar.expander("Listening & Lösungen (optional)"):
+    audio_files = st.file_uploader("Audio tracks (MP3/M4A)", type=["mp3", "m4a"], accept_multiple_files=True)
+    kb_solutions = st.file_uploader("Lösungen KB (PDF)", type="pdf")
+    ab_solutions = st.file_uploader("Lösungen AB (PDF)", type="pdf")
+    kb_transcripts = st.file_uploader("Transkripte KB (PDF)", type="pdf")
+    ab_transcripts = st.file_uploader("Transkripte AB (PDF)", type="pdf")
+    film_transcripts = st.file_uploader("Transkripte Filme (PDF)", type="pdf")
+
+lecture_tab, chat_tab, card_tab, listen_tab, log_tab = st.tabs(
+    ["Lecture", "Tutor", "Flashcards", "Listening & Lösungen", "Mistakes"]
+)
 
 with lecture_tab:
     render_lesson_header(lesson, summary=st.session_state.get(f"hook_{lesson}", ""))
@@ -388,6 +415,66 @@ with card_tab:
         if st.button("Next card"):
             st.session_state[f"card_{lesson}"] = random.choice([c for c in cards if c != card] or [card])
             st.rerun()
+
+with listen_tab:
+    render_lesson_header(lesson, summary="Audio player, transcripts & answer keys (filtered to this Lektion)")
+
+    st.subheader("Audio Tracks")
+    if audio_files:
+        selected = st.selectbox("Choose track", audio_files, format_func=lambda f: f.name)
+        st.audio(selected)
+    else:
+        st.info("Open **Listening & Lösungen** in the sidebar to upload MP3/M4A files from your Drive audio folders.")
+
+    st.subheader("Transkriptionen")
+    if not any([kb_transcripts, ab_transcripts, film_transcripts]):
+        st.caption("Upload any Transkripte PDF in the sidebar to view scripts for this Lektion.")
+    else:
+        if kb_transcripts:
+            with st.expander(f"Kursbuch Transkripte — Lektion {lesson_num}"):
+                st.text_area(
+                    "KB Transcript",
+                    extract_lesson_section(kb_transcripts, kb_transcripts.file_id, lesson_num),
+                    height=320,
+                    label_visibility="collapsed",
+                )
+        if ab_transcripts:
+            with st.expander(f"Arbeitsbuch Transkripte — Lektion {lesson_num}"):
+                st.text_area(
+                    "AB Transcript",
+                    extract_lesson_section(ab_transcripts, ab_transcripts.file_id, lesson_num),
+                    height=320,
+                    label_visibility="collapsed",
+                )
+        if film_transcripts:
+            with st.expander(f"Filme Transkripte — Lektion {lesson_num}"):
+                st.text_area(
+                    "Film Transcript",
+                    extract_lesson_section(film_transcripts, film_transcripts.file_id, lesson_num),
+                    height=260,
+                    label_visibility="collapsed",
+                )
+
+    st.subheader("Lösungen (Answer Keys)")
+    if not any([kb_solutions, ab_solutions]):
+        st.caption("Upload Lösungen KB or AB PDFs in the sidebar to view answer keys for this Lektion.")
+    else:
+        if kb_solutions:
+            with st.expander(f"Kursbuch Lösungen — Lektion {lesson_num}"):
+                st.text_area(
+                    "KB Lösungen",
+                    extract_lesson_section(kb_solutions, kb_solutions.file_id, lesson_num),
+                    height=320,
+                    label_visibility="collapsed",
+                )
+        if ab_solutions:
+            with st.expander(f"Arbeitsbuch Lösungen — Lektion {lesson_num}"):
+                st.text_area(
+                    "AB Lösungen",
+                    extract_lesson_section(ab_solutions, ab_solutions.file_id, lesson_num),
+                    height=320,
+                    label_visibility="collapsed",
+                )
 
 with log_tab:
     rows = query("SELECT topic, original, correction FROM mistakes ORDER BY rowid DESC")
