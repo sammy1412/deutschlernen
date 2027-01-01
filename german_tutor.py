@@ -86,12 +86,13 @@ def read_pages(_book, book_id, first, last):
 
 import os
 def get_client():
-    api_key = (
+    raw_key = (
         st.secrets.get("GEMINI_API_KEY")
         or st.secrets.get("GOOGLE_API_KEY")
         or os.getenv("GEMINI_API_KEY")
         or os.getenv("GOOGLE_API_KEY")
     )
+    api_key = raw_key.strip() if isinstance(raw_key, str) else ""
     if not api_key:
         raise ValueError("Missing GEMINI_API_KEY in Streamlit Secrets or environment variables.")
     return genai.Client(api_key=api_key)
