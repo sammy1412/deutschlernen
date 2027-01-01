@@ -4,7 +4,7 @@ import re
 import sqlite3
 
 from google import genai
-from google.genai import errors, types
+from google.génai import errors, types
 import streamlit as st
 from pypdf import PdfReader
 
@@ -174,19 +174,95 @@ kb, ab, words = LESSONS[lesson]
 source = read_pages(book, book.file_id, *kb)
 lecture_tab, chat_tab, card_tab, log_tab = st.tabs(["Lecture", "Tutor", "Flashcards", "Mistakes"])
 
+def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
+    parts = lesson.split(" ", 1)
+    num = parts[0] if len(parts) > 1 else ""
+    title = parts[1] if len(parts) > 1 else lesson
+
+    st.markdown(
+        f"""
+        <style>
+          .lesson-hero {{
+            max-width: 68ch;
+            padding: 1.15rem 1.35rem;
+            margin: 0.25rem 0 1.25rem 0;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+          }}
+          .lesson-meta {{
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.45rem;
+            font-size: 0.78rem;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #9aa4b2;
+            font-weight: 600;
+          }}
+          .lesson-pill {{
+            padding: 0.15rem 0.5rem;
+            border-radius: 999px;
+            background: rgba(99, 179, 237, 0.14);
+            color: #90cdf4;
+          }}
+          .lesson-title {{
+            margin: 0;
+            font-size: clamp(1.6rem, 2.6vw, 2.2rem);
+            line-height: 1.18;
+            letter-spacing: -0.02em;
+            font-weight: 700;
+          }}
+          .lesson-summary {{
+            margin: 0.55rem 0 0 0;
+            font-size: 0.98rem;
+            line-height: 1.5;
+            color: #cbd5e1;
+          }}
+        </style>
+        <div class="lesson-hero">
+          <div class="lesson-meta">
+            <span class="lesson-pill">{level}</span>
+            <span>Lektion {num}</span>
+          </div>
+          <h1 class="lesson-title">{title}</h1>
+          {f'<p class="lesson-summary">{summary}</p>' if summary else ''}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 with lecture_tab:
     key = f"lecture_{lesson}"
+    ex_key = f"exercises_{lesson}"
     if st.button("Create lecture"):
         try:
             with st.spinner("Preparing lecture..."):
-                st.session_state[key] = generate(
-                    "Write a lecture for this lesson: goals, key vocabulary, each grammar point "
-                    "explained in English with German examples, useful phrases, then 5 exercises "
-                    "with answers at the end.",
-                    source + read_pages(book, book.file_id, *ab),
+                lesson_text = source + read_pages(book, book.file_id, *ab)
+                vocab_text = read_pages(book, book.file_id, *words)
+
+                lecture_body = generate(
+                    "Write a lecture for this lesson: goals, each grammar point "
+                    "explained in English with German examples, and useful phrases. "
+                    "Do NOT include a vocabulary list or exercises.",
+                    lesson_text,
                 )
-        except (errors.APIError, TypeError) as e:
+                vocab_body = generate(
+                    "Extract ALL vocabulary words and phrases from this Lernwortschatz section. "
+                    "Do NOT summarize, skip, or pick only a subset. "
+                    "Keep every entry grouped by its section/topic if present, formatted as:\n"
+                    "- **der/die/das Wort (Plural)** – English translation\n"
+                    "- **verb / phrase** – English translation\n"
+                    "Clean up any obvious OCR typos.",
+                    vocab_text,
+                )
+
+                st.session_state[key] = f"{lecture_body}\n\n## 📚 Complete Vocabulary (Lernwortschatz)\n\n{vocab_body}"
+                st.session_state[ex_key] = generate_exercises(lesson_text)
+        except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"API error: {e}")
+
     st.markdown(st.session_state.get(key, ""))
 
 with chat_tab:
