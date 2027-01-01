@@ -1,14 +1,14 @@
-
 import json
 import random
 import re
 import sqlite3
 
-import anthropic
+from google import genai
+from google.genai import errors, types
 import streamlit as st
 from pypdf import PdfReader
 
-MODEL = "claude-sonnet-5-6"
+MODEL = "gemini-3.5-flash-lite"
 DB = "tutor.db"
 
 # PDF page numbers (not printed ones): Kursbuch, Arbeitsbuch, Lernwortschatz
@@ -31,25 +31,29 @@ SYSTEM = """You are a German tutor for a B1 learner.
 
 TOPICS = ["cases", "verb form", "word order", "auxiliary verb", "preposition", "vocabulary", "other"]
 
-TOOLS = [
-    {
-        "name": "save_mistake",
-        "description": "Save one error the learner made.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "topic": {"type": "string", "enum": TOPICS},
-                "original": {"type": "string"},
-                "correction": {"type": "string"},
-            },
-            "required": ["topic", "original", "correction"],
-        },
-    },
-    {
-        "name": "get_weak_topics",
-        "description": "Get the learner's most frequent error topics.",
-        "input_schema": {"type": "object", "properties": {}},
-    },
+GEMINI_TOOLS = [
+    types.Tool(
+        function_declarations=[
+            types.FunctionDeclaration(
+                name="save_mistake",
+                description="Save one error the learner made.",
+                parameters_json_schema={
+                    "type": "OBJECT",
+                    "properties": {
+                        "topic": {"type": "STRING", "enum": TOPICS},
+                        "original": {"type": "STRING"},
+                        "correction": {"type": "STRING"},
+                    },
+                    "required": ["topic", "original", "correction"],
+                },
+            ),
+            types.FunctionDeclaration(
+                name="get_weak_topics",
+                description="Get the learner's most frequent error topics.",
+                parameters_json_schema={"type": "OBJECT", "properties": {}},
+            ),
+        ]
+    )
 ]
 
 
@@ -63,12 +67,15 @@ def query(sql, args=()):
 
 
 def run_tool(name, data):
+    data = data or {}
     if name == "save_mistake":
-        query("INSERT INTO mistakes VALUES (?, ?, ?)",
-              (data.get("topic", "other"), data.get("original", ""), data.get("correction", "")))
-        return "saved"
+        query(
+            "INSERT INTO mistakes VALUES (?, ?, ?)",
+            (data.get("topic", "other"), data.get("original", ""), data.get("correction", "")),
+        )
+        return {"status": "saved"}
     rows = query("SELECT topic, COUNT(*) FROM mistakes GROUP BY topic ORDER BY 2 DESC LIMIT 3")
-    return str(rows) if rows else "No mistakes yet."
+    return {"weak_topics": rows} if rows else {"status": "No mistakes yet."}
 
 
 @st.cache_data
@@ -78,33 +85,67 @@ def read_pages(_book, book_id, first, last):
     return "\n".join(l for l in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", l))
 
 
-def generate(prompt, source):
-    res = anthropic.Anthropic().messages.create(
-        model=MODEL, max_tokens=8000,
-        system="You are a B1 German teacher. The textbook text is OCR output with errors; "
-               "use it as source material. Write your own explanations and examples; "
-               "do not copy passages.",
-        messages=[{"role": "user", "content": f"<textbook>\n{source}\n</textbook>\n\n{prompt}"}],
+def get_client():
+    return genai.Client()
+
+
+def generate(prompt, source, json_output=False):
+    client = get_client()
+    config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are a B1 German teacher. The textbook text is OCR output with errors; "
+            "use it as source material. Write your own explanations and examples; "
+            "do not copy passages."
+        ),
+        max_output_tokens=8000,
+        response_mime_type="application/json" if json_output else "text/plain",
     )
-    return "".join(b.text for b in res.content if b.type == "text")
+    res = client.models.generate_content(
+        model=MODEL,
+        contents=f"<textbook>\n{source}\n</textbook>\n\n{prompt}",
+        config=config,
+    )
+    return res.text or ""
+
+
+def to_contents(history):
+    contents = []
+    for m in history:
+        role = "model" if m["role"] in ("assistant", "model") else "user"
+        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
+    return contents
 
 
 def ask_tutor(history, source):
-    client = anthropic.Anthropic()
-    messages = list(history)
+    client = get_client()
+    contents = to_contents(history)
+    config = types.GenerateContentConfig(
+        system_instruction=f"{SYSTEM}\n\nCurrent textbook lesson (OCR, use for topics and grammar):\n{source}",
+        max_output_tokens=4000,
+        tools=GEMINI_TOOLS,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
     parts = []
     for _ in range(5):  # limit tool rounds
-        res = client.messages.create(
-            model=MODEL, max_tokens=4000, system=f"{SYSTEM}\n\nCurrent textbook lesson (OCR, use for topics and grammar):\n{source}", tools=TOOLS, messages=messages
-        )
-        parts += [b.text for b in res.content if b.type == "text"]
-        if res.stop_reason != "tool_use":
+        res = client.models.generate_content(model=MODEL, contents=contents, config=config)
+        candidate = res.candidates[0] if res.candidates else None
+        if not candidate or not candidate.content:
             break
-        messages.append({"role": "assistant", "content": res.content})
-        messages.append({"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": b.id, "content": run_tool(b.name, b.input)}
-            for b in res.content if b.type == "tool_use"
-        ]})
+        model_parts = candidate.content.parts or []
+        text_chunks = [p.text for p in model_parts if getattr(p, "text", None)]
+        parts.extend(text_chunks)
+        calls = [p.function_call for p in model_parts if getattr(p, "function_call", None)]
+        if not calls:
+            break
+        contents.append(candidate.content)
+        tool_parts = [
+            types.Part.from_function_response(
+                name=call.name,
+                response=run_tool(call.name, dict(call.args or {})),
+            )
+            for call in calls
+        ]
+        contents.append(types.Content(role="user", parts=tool_parts))
     return "\n\n".join(parts) or "No reply. Please try again."
 
 
@@ -132,8 +173,10 @@ with lecture_tab:
                 st.session_state[key] = generate(
                     "Write a lecture for this lesson: goals, key vocabulary, each grammar point "
                     "explained in English with German examples, useful phrases, then 5 exercises "
-                    "with answers at the end.", source + read_pages(book, book.file_id, *ab))
-        except (anthropic.AnthropicError, TypeError) as e:
+                    "with answers at the end.",
+                    source + read_pages(book, book.file_id, *ab),
+                )
+        except (errors.APIError, TypeError) as e:
             st.error(f"API error: {e}")
     st.markdown(st.session_state.get(key, ""))
 
@@ -142,14 +185,15 @@ with chat_tab:
     history = st.session_state.setdefault(f"history_{lesson}", [])
     box = st.container(height=420)
     for m in history:
-        box.chat_message(m["role"]).markdown(m["content"])
+        display_role = "assistant" if m["role"] in ("assistant", "model") else "user"
+        box.chat_message(display_role).markdown(m["content"])
     if text := st.chat_input("Schreib auf Deutsch..."):
         box.chat_message("user").markdown(text)
         request = history + [{"role": "user", "content": f"[Mode: {mode}. Lesson: {lesson}]\n{text}"}]
         try:
             with st.spinner("..."):
                 reply = ask_tutor(request, source)
-        except (anthropic.AnthropicError, TypeError) as e:
+        except (errors.APIError, TypeError) as e:
             st.error(f"API error: {e}")
         else:
             history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
@@ -161,11 +205,14 @@ with card_tab:
         try:
             with st.spinner("Reading word list..."):
                 raw = generate(
-                    'Pick 30 important words from this word list. Reply with only a JSON object '
-                    'mapping English meaning to German word (nouns with article).', read_pages(book, book.file_id, *words))
+                    "Pick 30 important words from this word list. Reply with only a JSON object "
+                    "mapping English meaning to German word (nouns with article).",
+                    read_pages(book, book.file_id, *words),
+                    json_output=True,
+                )
                 st.session_state[key] = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
                 st.session_state.pop(f"card_{lesson}", None)
-        except (anthropic.AnthropicError, TypeError, ValueError) as e:
+        except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"Could not load words: {e}")
     if cards := st.session_state.get(key):
         card = st.session_state.setdefault(f"card_{lesson}", random.choice(list(cards)))
