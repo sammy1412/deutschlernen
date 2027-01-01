@@ -4,7 +4,7 @@ import re
 import sqlite3
 
 from google import genai
-from google.génai import errors, types
+from google.genai import errors, types
 import streamlit as st
 from pypdf import PdfReader
 
