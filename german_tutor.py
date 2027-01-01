@@ -243,9 +243,22 @@ with lecture_tab:
                 vocab_text = read_pages(book, book.file_id, *words)
 
                 lecture_body = generate(
-                    "Write a lecture for this lesson: goals, each grammar point "
-                    "explained in English with German examples, and useful phrases. "
-                    "Do NOT include a vocabulary list or exercises.",
+                    GRAMMAR_PROMPT = """Write the Grammar section in clear, concise English (keep German only in examples and terms).
+For EVERY grammar point in the lesson, use this exact compact structure:
+
+### <Number>. <German term> — <English meaning>
+- **Core use:** One short sentence.
+- **Word order / form:** Exact formula (e.g., `falls + [S ... V_end], [V_finite + S ...]`).
+- **All uses & nuances:** Bullet every real use, register note, tense pairing, or trap (e.g., main-clause-first vs. subordinate-clause-first, negation, pronouns, exceptions).
+- **Examples:**
+  - *Subordinate first:* `Falls du Zeit hast, helfe ich dir.` (If you have time, I'll help you.)
+  - *Main clause first:* `Ich helfe dir, falls du Zeit hast.`
+  - *Edge case / trap:* short contrast example (e.g., `je ... desto` + subject/pronoun order, or `falls` vs. `wenn` for repeated facts).
+
+Rules:
+- No long paragraphs.
+- Never skip word-order traps (like `Je mehr man übt, desto besser spricht man` — avoid mixing `man` and `du` in the same sentence).
+- Include a brief "Common mistakes" bullet if the textbook highlights one.""",
                     lesson_text,
                 )
                 vocab_body = generate(
