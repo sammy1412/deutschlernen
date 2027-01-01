@@ -84,9 +84,17 @@ def read_pages(_book, book_id, first, last):
     text = "\n".join(reader.pages[i].extract_text() or "" for i in range(first - 1, last))
     return "\n".join(l for l in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", l))
 
-
+import os
 def get_client():
-    return genai.Client()
+    api_key = (
+        st.secrets.get("GEMINI_API_KEY")
+        or st.secrets.get("GOOGLE_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+    )
+    if not api_key:
+        raise ValueError("Missing GEMINI_API_KEY in Streamlit Secrets or environment variables.")
+    return genai.Client(api_key=api_key)
 
 
 def generate(prompt, source, json_output=False):
