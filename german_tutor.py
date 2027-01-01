@@ -1,5 +1,4 @@
-pip install streamlit anthropic pypdf
-streamlit run german_tutor.py
+
 import json
 import random
 import re
