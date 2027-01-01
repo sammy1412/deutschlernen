@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import random
@@ -7,6 +8,7 @@ import sqlite3
 from google import genai
 from google.genai import errors, types
 from pypdf import PdfReader
+import requests
 import streamlit as st
 
 MODEL = "gemini-3.5-flash-lite"
@@ -21,6 +23,20 @@ LESSONS = {
     "12 Soziales Engagement": [(60, 71), (144, 154), (193, 196)],
     "13 Aus Politik und Geschichte": [(72, 83), (155, 166), (197, 198)],
     "14 Alte und neue Heimat": [(84, 95), (167, 175), (199, 201)],
+}
+
+DRIVE_PDFS = {
+    "textbook": "1Rubi46P0gdl3dwn3xJ9FwD9Vm-JkcK65",
+    "kb_solutions": "1-euWAoZ-GpnGPU3sE1citSZLjE5vKXZZ",
+    "ab_solutions": "1ftQ6H8FGJC6ev6ZhIQuFlnVdCeCgEjvP",
+    "kb_transcripts": "1URRUcINgyZ0CJcnjggHN0SMjO1s9Z2Lf",
+    "ab_transcripts": "1a_EPxRTHgOzqT1U_Wb_-gp3QXmJMzV-0",
+    "film_transcripts": "1c8XZjmGElagWJ2-5kdmmjrwW0PLqgwHP",
+}
+
+DRIVE_AUDIO_FOLDERS = {
+    "Kursbuch Audio": "1LAlMfYQ3U3i2UygmN8NfKhGExE22Xl_H",
+    "Arbeitsbuch Audio": "14D7cOhQ8uUurCE7SpjV_j4wwvXcQCBza",
 }
 
 SYSTEM = """You are a German tutor for a B1 learner.
@@ -96,17 +112,32 @@ def run_tool(name, data):
     return {"weak_topics": rows} if rows else {"status": "No mistakes yet."}
 
 
+@st.cache_data(show_spinner="Downloading from Google Drive...")
+def download_drive_bytes(file_id: str) -> bytes:
+    url = "https://drive.google.com/uc?export=download"
+    session = requests.Session()
+    resp = session.get(url, params={"id": file_id}, stream=True, timeout=60)
+    for k, v in resp.cookies.items():
+        if k.startswith("download_warning"):
+            resp = session.get(url, params={"id": file_id, "confirm": v}, stream=True, timeout=60)
+            break
+    resp.raise_for_status()
+    data = resp.content
+    if data.lstrip().startswith(b"<!DOCTYPE html") or b"<html" in data[:300].lower():
+        raise ValueError("Google Drive returned HTML instead of the file (check link sharing or file size).")
+    return data
+
+
 @st.cache_data
-def read_pages(_book, book_id, first, last):
-    reader = PdfReader(_book)
+def read_pages_from_bytes(pdf_bytes: bytes, first: int, last: int) -> str:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
     text = "\n".join(reader.pages[i].extract_text() or "" for i in range(first - 1, last))
     return "\n".join(line for line in text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", line))
 
 
 @st.cache_data
-def extract_lesson_section(_pdf_file, file_id, lesson_num: int):
-    """Read a Lösungen/Transkripte PDF and slice only the selected Lektion."""
-    reader = PdfReader(_pdf_file)
+def extract_lesson_section_from_bytes(pdf_bytes: bytes, lesson_num: int) -> str:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
     full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
     cleaned = "\n".join(
         line for line in full_text.splitlines() if not re.search("Vogel|duhocnghe|Ngọc Phan", line)
@@ -114,6 +145,15 @@ def extract_lesson_section(_pdf_file, file_id, lesson_num: int):
     pattern = rf"(Lektion\s+{lesson_num}\b.*?)(?=Lektion\s+{lesson_num + 1}\b|\Z)"
     match = re.search(pattern, cleaned, flags=re.IGNORECASE | re.DOTALL)
     return match.group(1).strip() if match else cleaned
+
+
+def load_pdf_bytes(key: str, uploaded_file):
+    if uploaded_file is not None:
+        return uploaded_file.getvalue()
+    file_id = DRIVE_PDFS.get(key)
+    if not file_id:
+        return None
+    return download_drive_bytes(file_id)
 
 
 def get_client():
@@ -283,23 +323,31 @@ def render_lesson_header(lesson: str, summary: str = "", level: str = "B1.2"):
 st.set_page_config(page_title="B1 German Tutor", page_icon="🇩🇪")
 st.title("B1 German Tutor")
 
-book = st.sidebar.file_uploader("Your textbook (PDF)", type="pdf")
-if not book:
-    st.info("Upload your Schritte plus neu B1.2 PDF in the sidebar.")
+use_drive = st.sidebar.toggle("Load PDFs directly from Google Drive", value=True)
+book_upload = st.sidebar.file_uploader("Fallback textbook PDF (if Drive fails)", type="pdf")
+
+try:
+    book_bytes = load_pdf_bytes("textbook", book_upload) if use_drive or book_upload else None
+except (requests.RequestException, ValueError) as e:
+    st.sidebar.warning(f"Drive textbook download failed: {e}")
+    book_bytes = book_upload.getvalue() if book_upload else None
+
+if not book_bytes:
+    st.info("Enable Google Drive loading or upload your Schritte plus neu B1.2 PDF in the sidebar.")
     st.stop()
 
 lesson = st.sidebar.selectbox("Lektion", list(LESSONS))
 lesson_num = int(lesson.split()[0])
 kb, ab, words = LESSONS[lesson]
-source = read_pages(book, book.file_id, *kb)
+source = read_pages_from_bytes(book_bytes, *kb)
 
-with st.sidebar.expander("Listening & Lösungen (optional)"):
+with st.sidebar.expander("Fallback uploads (optional)"):
     audio_files = st.file_uploader("Audio tracks (MP3/M4A)", type=["mp3", "m4a"], accept_multiple_files=True)
-    kb_solutions = st.file_uploader("Lösungen KB (PDF)", type="pdf")
-    ab_solutions = st.file_uploader("Lösungen AB (PDF)", type="pdf")
-    kb_transcripts = st.file_uploader("Transkripte KB (PDF)", type="pdf")
-    ab_transcripts = st.file_uploader("Transkripte AB (PDF)", type="pdf")
-    film_transcripts = st.file_uploader("Transkripte Filme (PDF)", type="pdf")
+    kb_solutions_up = st.file_uploader("Lösungen KB (PDF)", type="pdf")
+    ab_solutions_up = st.file_uploader("Lösungen AB (PDF)", type="pdf")
+    kb_transcripts_up = st.file_uploader("Transkripte KB (PDF)", type="pdf")
+    ab_transcripts_up = st.file_uploader("Transkripte AB (PDF)", type="pdf")
+    film_transcripts_up = st.file_uploader("Transkripte Filme (PDF)", type="pdf")
 
 lecture_tab, chat_tab, card_tab, listen_tab, log_tab = st.tabs(
     ["Lecture", "Tutor", "Flashcards", "Listening & Lösungen", "Mistakes"]
@@ -312,8 +360,8 @@ with lecture_tab:
     if st.button("Create lecture"):
         try:
             with st.spinner("Preparing lecture..."):
-                lesson_text = source + read_pages(book, book.file_id, *ab)
-                vocab_text = read_pages(book, book.file_id, *words)
+                lesson_text = source + read_pages_from_bytes(book_bytes, *ab)
+                vocab_text = read_pages_from_bytes(book_bytes, *words)
 
                 lecture_body = generate(
                     "Write a lecture for this lesson: a 1-sentence focus hook on the first line, "
@@ -396,7 +444,7 @@ with card_tab:
                     "Extract ALL vocabulary words and phrases from this Lernwortschatz word list. "
                     "Do not skip any entries. Reply with only a JSON object mapping English meaning "
                     "to German word (nouns with article).",
-                    read_pages(book, book.file_id, *words),
+                    read_pages_from_bytes(book_bytes, *words),
                     json_output=True,
                 )
                 st.session_state[key] = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
@@ -417,64 +465,40 @@ with card_tab:
             st.rerun()
 
 with listen_tab:
-    render_lesson_header(lesson, summary="Audio player, transcripts & answer keys (filtered to this Lektion)")
+    render_lesson_header(lesson, summary="Audio folders, transcripts & answer keys (filtered to this Lektion)")
 
-    st.subheader("Audio Tracks")
+    st.subheader("Audio Folders & Tracks")
+    cols = st.columns(len(DRIVE_AUDIO_FOLDERS))
+    for col, (label, url) in zip(cols, [
+        ("Kursbuch Audio", "https://drive.google.com/drive/folders/1LAlMfYQ3U3i2UygmN8NfKhGExE22Xl_H"),
+        ("Arbeitsbuch Audio", "https://drive.google.com/drive/folders/14D7cOhQ8uUurCE7SpjV_j4wwvXcQCBza"),
+    ]):
+        col.link_button(f"Open {label}", url)
+
     if audio_files:
-        selected = st.selectbox("Choose track", audio_files, format_func=lambda f: f.name)
+        selected = st.selectbox("Choose uploaded track", audio_files, format_func=lambda f: f.name)
         st.audio(selected)
     else:
-        st.info("Open **Listening & Lösungen** in the sidebar to upload MP3/M4A files from your Drive audio folders.")
+        st.caption("Direct MP3 listing requires Drive API credentials; use the buttons above or upload local MP3s in the sidebar fallback.")
 
-    st.subheader("Transkriptionen")
-    if not any([kb_transcripts, ab_transcripts, film_transcripts]):
-        st.caption("Upload any Transkripte PDF in the sidebar to view scripts for this Lektion.")
-    else:
-        if kb_transcripts:
-            with st.expander(f"Kursbuch Transkripte — Lektion {lesson_num}"):
-                st.text_area(
-                    "KB Transcript",
-                    extract_lesson_section(kb_transcripts, kb_transcripts.file_id, lesson_num),
-                    height=320,
-                    label_visibility="collapsed",
-                )
-        if ab_transcripts:
-            with st.expander(f"Arbeitsbuch Transkripte — Lektion {lesson_num}"):
-                st.text_area(
-                    "AB Transcript",
-                    extract_lesson_section(ab_transcripts, ab_transcripts.file_id, lesson_num),
-                    height=320,
-                    label_visibility="collapsed",
-                )
-        if film_transcripts:
-            with st.expander(f"Filme Transkripte — Lektion {lesson_num}"):
-                st.text_area(
-                    "Film Transcript",
-                    extract_lesson_section(film_transcripts, film_transcripts.file_id, lesson_num),
-                    height=260,
-                    label_visibility="collapsed",
-                )
+    doc_specs = [
+        ("kb_transcripts", "Kursbuch Transkripte", kb_transcripts_up),
+        ("ab_transcripts", "Arbeitsbuch Transkripte", ab_transcripts_up),
+        ("film_transcripts", "Filme Transkripte", film_transcripts_up),
+        ("kb_solutions", "Kursbuch Lösungen", kb_solutions_up),
+        ("ab_solutions", "Arbeitsbuch Lösungen", ab_solutions_up),
+    ]
 
-    st.subheader("Lösungen (Answer Keys)")
-    if not any([kb_solutions, ab_solutions]):
-        st.caption("Upload Lösungen KB or AB PDFs in the sidebar to view answer keys for this Lektion.")
-    else:
-        if kb_solutions:
-            with st.expander(f"Kursbuch Lösungen — Lektion {lesson_num}"):
-                st.text_area(
-                    "KB Lösungen",
-                    extract_lesson_section(kb_solutions, kb_solutions.file_id, lesson_num),
-                    height=320,
-                    label_visibility="collapsed",
-                )
-        if ab_solutions:
-            with st.expander(f"Arbeitsbuch Lösungen — Lektion {lesson_num}"):
-                st.text_area(
-                    "AB Lösungen",
-                    extract_lesson_section(ab_solutions, ab_solutions.file_id, lesson_num),
-                    height=320,
-                    label_visibility="collapsed",
-                )
+    for key_name, label, upload in doc_specs:
+        pdf_bytes = load_pdf_bytes(key_name, upload) if use_drive or upload else None
+        if not pdf_bytes:
+            continue
+        with st.expander(f"{label} — Lektion {lesson_num}"):
+            try:
+                section = extract_lesson_section_from_bytes(pdf_bytes, lesson_num)
+                st.text_area(label, section, height=300, label_visibility="collapsed")
+            except (requests.RequestException, ValueError) as e:
+                st.error(f"Could not load {label}: {e}")
 
 with log_tab:
     rows = query("SELECT topic, original, correction FROM mistakes ORDER BY rowid DESC")
