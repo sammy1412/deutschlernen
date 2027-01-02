@@ -507,7 +507,7 @@ with lecture_tab:
 
     section = st.radio(
         "Section",
-        ["Grammar & Notes", "Vocabulary", "Interactive Exercises"],
+        ["Grammar & Notes", "Vocabulary", "Communication", "Interactive Exercises"],
         horizontal=True,
         label_visibility="collapsed",
     )
@@ -534,6 +534,34 @@ with lecture_tab:
             st.markdown(vocab)
         else:
             st.info("Generate the lecture first to extract the full Lernwortschatz.")
+
+    elif section == "Communication":
+        comm_key = f"comm_{lesson}"
+        if st.button("Create communication guide", key=f"btn_{comm_key}"):
+            try:
+                with st.spinner("Collecting dialogue themes..."):
+                    text = source + read_pages_from_bytes(book_bytes, *ab)
+                    try:
+                        pdf = load_pdf_bytes("kb_transcripts", kb_transcripts_up) if use_drive or kb_transcripts_up else None
+                        if pdf:
+                            script = extract_lesson_section_from_bytes(pdf, lesson_num)
+                            if script.lower().startswith("lektion"):
+                                text += "\n\nDialogue transcripts:\n" + script
+                    except (requests.RequestException, ValueError):
+                        st.warning("Transcripts could not be loaded, so only the book pages are used.")
+                    st.session_state[comm_key] = generate(
+                        "List EVERY dialogue theme or everyday situation in this lesson. For each one write:\n"
+                        "### <theme in German> — <English>\n"
+                        "- one sentence on the situation\n"
+                        "- 4-6 useful phrases for normal spoken conversation, each with English\n"
+                        "- a short new example dialogue (4 lines, speakers A and B)\n"
+                        "Keep it B1 level.",
+                        text,
+                    )
+            except (errors.APIError, TypeError, ValueError) as e:
+                st.error(f"API error: {e}")
+        if comm_key in st.session_state:
+            st.markdown(st.session_state[comm_key])
 
     else:
         ex_data = st.session_state.get(ex_key)
