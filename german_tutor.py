@@ -242,6 +242,16 @@ def extract_vocab(pdf_bytes, first, last):
     return "\n".join(results)
 
 
+def cards_from_vocab(vocab):
+    cards = {}
+    for german, english in re.findall(r"^\s*[-*]\s+\*\*(.+?)\*\*\s*[–—:-]\s*(.+?)\s*$", vocab, flags=re.MULTILINE):
+        key, n = english, 2
+        while key in cards and cards[key] != german:
+            key, n = f"{english} ({n})", n + 1
+        cards[key] = german
+    return cards
+
+
 def to_contents(history):
     contents = []
     for m in history:
@@ -577,20 +587,16 @@ with card_tab:
     if st.button("Load words from book", type="primary"):
         try:
             with st.spinner("Reading word list..."):
-                raw = generate(
-                    "Extract ALL vocabulary words and phrases from this Lernwortschatz word list. "
-                    "Do not skip any entries. Reply with only a JSON object mapping English meaning "
-                    "to German word (nouns with article).",
-                    read_pages_from_bytes(book_bytes, *words),
-                    json_output=True,
-                )
-                st.session_state[key] = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+                vocab = st.session_state.get(f"vocab_{lesson}") or extract_vocab(book_bytes, *words)
+                st.session_state[f"vocab_{lesson}"] = vocab
+                st.session_state[key] = cards_from_vocab(vocab)
                 st.session_state.pop(f"card_{lesson}", None)
                 st.session_state.pop(f"mc_card_{lesson}", None)
         except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"Could not load words: {e}")
 
     if cards := st.session_state.get(key):
+        st.caption(f"{len(cards)} cards")
         mc_mode, type_mode = st.tabs(["1. Multiple choice", "2. Typing"])
         legend = (
             '<div class="gender-legend">'
