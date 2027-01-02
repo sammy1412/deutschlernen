@@ -325,6 +325,102 @@ def strip_duplicate_lesson_header(markdown_text: str) -> str:
     return "\n".join(lines).strip()
 
 
+WORD_RE = r"[A-Za-zÄÖÜäöüß]{4,}"
+
+
+@st.cache_data(show_spinner="Finding dialogues...")
+def find_dialogues(script: str):
+    lines = [line.strip() for line in script.splitlines() if line.strip()]
+    numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines))
+    res = get_client().models.generate_content(
+        model=MODEL,
+        contents=(
+            "These are numbered lines of a German listening transcript. Find each separate dialogue or audio text. "
+            'Reply only with JSON: [{"title": "short title with track number", "start": 0, "end": 5}] '
+            "where start and end are line numbers (inclusive).\n\n" + numbered
+        ),
+        config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=4000),
+    )
+    dialogues = []
+    for d in json.loads(res.text or "[]"):
+        text = "\n".join(lines[int(d["start"]) : int(d["end"]) + 1])
+        if len(blank_candidates(text)) >= 10:
+            dialogues.append((d["title"], text))
+    return dialogues
+
+
+def blank_candidates(text):
+    # skip speaker labels such as "Frau Maier:" at the start of a line
+    labels = [m.span() for m in re.finditer(r"^[^:\n]{1,30}:", text, flags=re.MULTILINE)]
+    return [m for m in re.finditer(WORD_RE, text) if not any(a <= m.start() < b for a, b in labels)]
+
+
+def make_blanks(text, count):
+    found = blank_candidates(text)
+    picked = sorted(random.sample(found, min(count, len(found))), key=lambda m: m.start())
+    parts, answers, last = [], [], 0
+    for n, m in enumerate(picked, 1):
+        parts.append(text[last : m.start()] + f"**({n}) ______**")
+        answers.append(m.group())
+        last = m.end()
+    parts.append(text[last:])
+    return "".join(parts).replace("\n", "  \n"), answers
+
+
+def blanks_exercise(lesson_num, sources):
+    st.subheader("Fill in the blanks")
+    label = st.radio("Transcript", list(sources), horizontal=True, key=f"gap_src_{lesson_num}")
+    key = f"gap_{lesson_num}_{label}"
+
+    if st.button("Load dialogues", key=f"{key}_load"):
+        file_key, upload, use = sources[label]
+        try:
+            pdf = load_pdf_bytes(file_key, upload) if use or upload else None
+            if not pdf:
+                st.warning("Enable Drive loading or upload this transcript PDF.")
+                return
+            st.session_state[key] = find_dialogues(extract_lesson_section_from_bytes(pdf, lesson_num))
+        except (errors.APIError, requests.RequestException, TypeError, KeyError, ValueError) as e:
+            st.error(f"Could not load dialogues: {e}")
+
+    if key not in st.session_state:
+        return
+    dialogues = st.session_state[key]
+    if not dialogues:
+        st.warning("No dialogue with at least 10 words found.")
+        return
+
+    i = st.selectbox("Dialogue", range(len(dialogues)), format_func=lambda n: dialogues[n][0], key=f"{key}_pick")
+    count = st.slider("Number of blanks", 10, 20, 10, key=f"{key}_count")
+    round_key = f"{key}_{i}_{count}"
+    if round_key not in st.session_state:
+        st.session_state[round_key] = (random.random(), make_blanks(dialogues[i][1], count))
+    round_id, (text, answers) = st.session_state[round_key]
+
+    st.markdown(text)
+    with st.form(f"form_{round_key}_{round_id}"):
+        cols = st.columns(2)
+        given = [
+            cols[n % 2].text_input(f"({n + 1})", key=f"{round_key}_{round_id}_{n}") for n in range(len(answers))
+        ]
+        submitted = st.form_submit_button("Score", type="primary")
+
+    if submitted:
+        if not all(g.strip() for g in given):
+            st.warning("Please fill in all blanks first.")
+        else:
+            wrong = [
+                (n, g, a) for n, (g, a) in enumerate(zip(given, answers), 1) if g.strip().lower() != a.lower()
+            ]
+            st.metric("Score", f"{len(answers) - len(wrong)} / {len(answers)}")
+            for n, g, a in wrong:
+                st.error(f"({n}) {g} → **{a}**")
+
+    if st.button("Try again with new blanks", key=f"{key}_again"):
+        del st.session_state[round_key]
+        st.rerun()
+
+
 def apply_ai_design_ui():
     st.markdown(
         """
@@ -683,6 +779,14 @@ with listen_tab:
         st.audio(selected)
     else:
         st.caption("Direct MP3 listing requires Drive API credentials; use the buttons above or upload local MP3s in the sidebar fallback.")
+
+    blanks_exercise(
+        lesson_num,
+        {
+            "Kursbuch": ("kb_transcripts", kb_transcripts_up, use_drive),
+            "Arbeitsbuch": ("ab_transcripts", ab_transcripts_up, use_drive),
+        },
+    )
 
     doc_specs = [
         ("kb_transcripts", "Kursbuch Transkripte", kb_transcripts_up),
