@@ -851,7 +851,11 @@ with listen_tab:
     ]
 
     for key_name, label, upload in doc_specs:
-        pdf_bytes = load_pdf_bytes(key_name, upload) if use_drive or upload else None
+        try:
+            pdf_bytes = load_pdf_bytes(key_name, upload) if use_drive or upload else None
+        except (requests.RequestException, ValueError) as e:
+            st.warning(f"Could not download {label}: {e}")
+            continue
         if not pdf_bytes:
             continue
         with st.expander(f"{label} — Lektion {lesson_num}"):
