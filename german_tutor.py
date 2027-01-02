@@ -329,26 +329,22 @@ def strip_duplicate_lesson_header(markdown_text: str) -> str:
 WORD_RE = r"[A-Za-zÄÖÜäöüß]{4,}"
 
 
-@st.cache_data(show_spinner="Finding dialogues...")
+# headings as in the transcripts: "Bild 1", "Schritt A | A4"
+PART_RE = r"(?:Bild\s+\w{1,3}\b|Schritt\s+[A-Z]\b|[A-F]\s?\d[a-c]?$)"
+
+
 def find_dialogues(script: str):
-    lines = [line.strip() for line in script.splitlines() if line.strip()]
-    numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines))
-    client = get_client()  # keep a reference so the client is not closed mid-request
-    res = client.models.generate_content(
-        model=MODEL,
-        contents=(
-            "These are numbered lines of a German listening transcript. Find each separate dialogue or audio text. "
-            'Reply only with JSON: [{"title": "short title with track number", "start": 0, "end": 5}] '
-            "where start and end are line numbers (inclusive).\n\n" + numbered
-        ),
-        config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=4000),
-    )
-    dialogues = []
-    for d in json.loads(res.text or "[]"):
-        text = "\n".join(lines[int(d["start"]) : int(d["end"]) + 1])
-        if len(blank_candidates(text)) >= 10:
-            dialogues.append((d["title"], text))
-    return dialogues
+    parts = []
+    for line in (l.strip() for l in script.splitlines()):
+        if not line:
+            continue
+        if re.match(PART_RE, line):
+            parts.append((line, []))
+        elif parts:
+            parts[-1][1].append(line)
+        else:
+            parts.append(("Anfang", [line]))
+    return [(title, "\n".join(body)) for title, body in parts if len(blank_candidates("\n".join(body))) >= 5]
 
 
 def blank_candidates(text):
@@ -453,10 +449,10 @@ def blanks_exercise(lesson_num, sources):
         st.warning("No dialogue with at least 10 words found.")
         return
 
-    i = st.selectbox("Dialogue", range(len(dialogues)), format_func=lambda n: dialogues[n][0], key=f"{key}_pick")
+    i = st.selectbox("Part to practise", range(len(dialogues)), format_func=lambda n: dialogues[n][0], key=f"{key}_pick")
     count = st.slider("Number of blanks", 10, 20, 10, key=f"{key}_count")
     text = dialogues[i][1]
-    round_key = f"{key}_{i}_{count}"
+    round_key = f"{key}_{i}_{count}_{hash(text)}"
     if round_key not in st.session_state:
         try:
             spans = make_blanks(text, hard_targets(text), count)
