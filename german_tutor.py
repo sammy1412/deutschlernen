@@ -7,7 +7,7 @@ import sqlite3
 
 from google import genai
 from google.genai import errors, types
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 import requests
 import streamlit as st
 
@@ -213,6 +213,33 @@ def generate_exercises(source):
     )
     raw = generate(prompt, source, json_output=True)
     return json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+
+
+def extract_vocab(pdf_bytes, first, last):
+    client = get_client()
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    results = []
+    for i in range(first - 1, last):
+        writer = PdfWriter()
+        writer.add_page(reader.pages[i])
+        page = io.BytesIO()
+        writer.write(page)
+        res = client.models.generate_content(
+            model=MODEL,
+            contents=[
+                types.Part.from_bytes(data=page.getvalue(), mime_type="application/pdf"),
+                "Extract ALL vocabulary words and phrases on this Lernwortschatz page, column by column. "
+                "Do NOT summarize or skip any. Add a '### heading' only where a section heading is printed. Format:\n"
+                "- **der/die/das Wort (Plural)** – English translation\n"
+                "- **verb / phrase** – English translation\n"
+                "Reply with the list only.",
+            ],
+            config=types.GenerateContentConfig(max_output_tokens=8000),
+        )
+        if not res.text or res.candidates[0].finish_reason == types.FinishReason.MAX_TOKENS:
+            raise ValueError(f"Incomplete vocabulary on PDF page {i + 1}. Please retry.")
+        results.append(res.text)
+    return "\n".join(results)
 
 
 def to_contents(history):
@@ -427,7 +454,6 @@ with lecture_tab:
         try:
             with st.spinner("Preparing lecture..."):
                 lesson_text = source + read_pages_from_bytes(book_bytes, *ab)
-                vocab_text = read_pages_from_bytes(book_bytes, *words)
 
                 lecture_body = generate(
                     "Write a lecture for this lesson: a 1-sentence focus hook on the first line, "
@@ -436,15 +462,7 @@ with lecture_tab:
                     lesson_text,
                     json_output=False,
                 )
-                vocab_body = generate(
-                    "Extract ALL vocabulary words and phrases from this Lernwortschatz section. "
-                    "Do NOT summarize, skip, or pick only a subset. "
-                    "Keep every entry grouped by its section/topic if present, formatted as:\n"
-                    "- **der/die/das Wort (Plural)** – English translation\n"
-                    "- **verb / phrase** – English translation\n"
-                    "Clean up any obvious OCR typos.",
-                    vocab_text,
-                )
+                vocab_body = extract_vocab(book_bytes, *words)
 
                 lines = lecture_body.splitlines()
                 first_line = lines[0].strip("#* ") if lines else ""
