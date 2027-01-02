@@ -1,3 +1,4 @@
+import html
 import io
 import json
 import os
@@ -356,16 +357,77 @@ def blank_candidates(text):
     return [m for m in re.finditer(WORD_RE, text) if not any(a <= m.start() < b for a, b in labels)]
 
 
-def make_blanks(text, count):
-    found = blank_candidates(text)
-    picked = sorted(random.sample(found, min(count, len(found))), key=lambda m: m.start())
-    parts, answers, last = [], [], 0
-    for n, m in enumerate(picked, 1):
-        parts.append(text[last : m.start()] + f"**({n}) ______**")
-        answers.append(m.group())
-        last = m.end()
-    parts.append(text[last:])
-    return "".join(parts).replace("\n", "  \n"), answers
+@st.cache_data(show_spinner="Choosing B1 words and sentences...")
+def hard_targets(text: str):
+    client = get_client()
+    res = client.models.generate_content(
+        model=MODEL,
+        contents=(
+            "From this German dialogue, choose about 30 listening gap items for a B1 learner: "
+            "about 20 single words at B1 level or higher, and about 10 phrases or short sentences (3-8 words). "
+            "No A1/A2 words (such as heute, gut, immer, kommen, Arbeit), no names, no speaker labels, no headings. "
+            "Copy each item exactly as it appears, within one line. Reply with a JSON array of strings only.\n\n" + text
+        ),
+        config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=4000),
+    )
+    return [t.strip(" .,!?…:;") for t in json.loads(res.text or "[]") if isinstance(t, str)]
+
+
+def make_blanks(text, targets, count):
+    labels = [
+        m.span()
+        for m in re.finditer(r"^(?:(?:Lektion|Folge|Bild|Track)\b.*|[^:\n]{1,30}:)", text, flags=re.MULTILINE)
+    ]
+    picked = []
+    for target in random.sample(targets, len(targets)):
+        if len(picked) == count:
+            break
+        for m in re.finditer(rf"(?<!\w){re.escape(target)}(?!\w)", text) if target else []:
+            if not any(a < m.end() and m.start() < b for a, b in labels + picked):
+                picked.append(m.span())
+                break
+    return sorted(picked)
+
+
+def gap_html(text, spans, uid):
+    parts, last = [], 0
+    for n, (a, b) in enumerate(spans, 1):
+        answer = text[a:b]
+        width = min(len(answer) + 3, 45)
+        parts.append(html.escape(text[last:a]))
+        parts.append(f'<input data-a="{html.escape(answer)}" size="{width}" placeholder="({n})" autocomplete="off">')
+        last = b
+    parts.append(html.escape(text[last:]))
+    body = "".join(parts).replace("\n", "<br>")
+    return f"""
+<style>
+  #{uid} {{ line-height: 2.6; }}
+  #{uid} input {{ max-width: 100%; font: inherit; color: inherit; background: rgba(128,128,128,.15);
+    border: none; border-bottom: 2px solid #5ea3ff; border-radius: 4px; padding: 0 .4rem; }}
+  #{uid} button {{ font: inherit; color: white; background: #d04350; border: none;
+    border-radius: 8px; padding: .2rem 1.2rem; cursor: pointer; }}
+  #{uid} b {{ color: #74d6a8; margin-left: .3rem; }}
+</style>
+<div id="{uid}">{body}<br><button type="button">Score</button> <strong></strong></div>
+<script>
+(() => {{
+  const root = document.getElementById("{uid}");
+  const clean = s => s.toLowerCase().replace(/[^a-zäöüß0-9 ]/g, "").replace(/\\s+/g, " ").trim();
+  root.querySelector("button").onclick = () => {{
+    const inputs = root.querySelectorAll("input");
+    let right = 0;
+    root.querySelectorAll("b").forEach(e => e.remove());
+    inputs.forEach(i => {{
+      const ok = clean(i.value) === clean(i.dataset.a);
+      right += ok;
+      i.style.borderBottomColor = ok ? "#74d6a8" : "#f78ca2";
+      if (!ok) {{ const b = document.createElement("b"); b.textContent = i.dataset.a; i.after(b); }}
+    }});
+    root.querySelector("strong").textContent = `Score: ${{right}} / ${{inputs.length}}`;
+  }};
+}})();
+</script>
+"""
 
 
 def blanks_exercise(lesson_num, sources):
@@ -393,29 +455,20 @@ def blanks_exercise(lesson_num, sources):
 
     i = st.selectbox("Dialogue", range(len(dialogues)), format_func=lambda n: dialogues[n][0], key=f"{key}_pick")
     count = st.slider("Number of blanks", 10, 20, 10, key=f"{key}_count")
+    text = dialogues[i][1]
     round_key = f"{key}_{i}_{count}"
     if round_key not in st.session_state:
-        st.session_state[round_key] = (random.random(), make_blanks(dialogues[i][1], count))
-    round_id, (text, answers) = st.session_state[round_key]
+        try:
+            spans = make_blanks(text, hard_targets(text), count)
+        except (errors.APIError, TypeError, ValueError) as e:
+            st.error(f"Could not create blanks: {e}")
+            return
+        st.session_state[round_key] = (random.randrange(10**9), spans)
+    round_id, spans = st.session_state[round_key]
 
-    st.markdown(text)
-    with st.form(f"form_{round_key}_{round_id}"):
-        cols = st.columns(2)
-        given = [
-            cols[n % 2].text_input(f"({n + 1})", key=f"{round_key}_{round_id}_{n}") for n in range(len(answers))
-        ]
-        submitted = st.form_submit_button("Score", type="primary")
-
-    if submitted:
-        if not all(g.strip() for g in given):
-            st.warning("Please fill in all blanks first.")
-        else:
-            wrong = [
-                (n, g, a) for n, (g, a) in enumerate(zip(given, answers), 1) if g.strip().lower() != a.lower()
-            ]
-            st.metric("Score", f"{len(answers) - len(wrong)} / {len(answers)}")
-            for n, g, a in wrong:
-                st.error(f"({n}) {g} → **{a}**")
+    if len(spans) < count:
+        st.caption(f"Only {len(spans)} suitable blanks in this dialogue.")
+    st.html(gap_html(text, spans, f"gap{round_id}"), unsafe_allow_javascript=True)
 
     if st.button("Try again with new blanks", key=f"{key}_again"):
         del st.session_state[round_key]
