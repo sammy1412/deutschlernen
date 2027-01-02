@@ -610,15 +610,11 @@ with card_tab:
                 st.markdown(legend, unsafe_allow_html=True)
                 st.subheader(card)
                 choice = st.radio("Choose the German word", options, index=None, key=f"mc_{lesson}_{card}")
-                c1, c2 = st.columns(2)
-                if c1.button("Check", key=f"mc_check_{lesson}"):
-                    if choice is None:
-                        st.warning("Please choose an answer first.")
-                    elif choice == cards[card]:
-                        st.success(f"Richtig: {cards[card]}")
-                    else:
-                        st.error(f"Answer: {cards[card]}")
-                if c2.button("Next card", key=f"mc_next_{lesson}"):
+                if choice == cards[card]:
+                    st.success(f"Richtig: {cards[card]}")
+                elif choice is not None:
+                    st.error(f"Answer: {cards[card]}")
+                if st.button("Next card", key=f"mc_next_{lesson}"):
                     following = random.choice([c for c in cards if c != card] or [card])
                     st.session_state[mc_key] = (following, make_options(cards, following))
                     st.session_state.pop(f"mc_{lesson}_{following}", None)
