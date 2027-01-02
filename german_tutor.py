@@ -288,6 +288,24 @@ def normalize(text):
     return " ".join(w for w in words if w != "sich")
 
 
+def strip_plural(word):
+    # nouns: "der Einfluss, -e" -> "der Einfluss"
+    if re.match(r"(der|die|das)\s", word, flags=re.IGNORECASE):
+        return re.split(r"\s*[,(]", word)[0]
+    return word
+
+
+def make_options(cards, card):
+    correct = cards[card]
+    is_noun = strip_plural(correct) != correct or correct.startswith(("der ", "die ", "das "))
+    others = list({w for w in cards.values() if w != correct})
+    same = [w for w in others if w.startswith(("der ", "die ", "das ")) == is_noun]
+    pool = same if len(same) >= 3 else others
+    options = random.sample(pool, min(3, len(pool))) + [correct]
+    random.shuffle(options)
+    return options
+
+
 def strip_duplicate_lesson_header(markdown_text: str) -> str:
     lines = markdown_text.splitlines()
     if lines and re.match(r"^\s*#{1,3}\s*Lektion\s+\d+", lines[0], flags=re.IGNORECASE):
@@ -568,31 +586,59 @@ with card_tab:
                 )
                 st.session_state[key] = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
                 st.session_state.pop(f"card_{lesson}", None)
+                st.session_state.pop(f"mc_card_{lesson}", None)
         except (errors.APIError, TypeError, ValueError) as e:
             st.error(f"Could not load words: {e}")
 
     if cards := st.session_state.get(key):
-        card = st.session_state.setdefault(f"card_{lesson}", random.choice(list(cards)))
-        with st.container(border=True):
-            st.markdown(
-                '<div class="gender-legend">'
-                '<span class="gender-der">der</span>'
-                '<span class="gender-die">die</span>'
-                '<span class="gender-das">das</span>'
-                "</div>",
-                unsafe_allow_html=True,
-            )
-            st.subheader(card)
-            answer = st.text_input("German (with article)", key=f"answer_{lesson}_{card}")
-            c1, c2 = st.columns(2)
-            if c1.button("Check") and answer:
-                if normalize(answer) == normalize(cards[card]):
-                    st.success(f"Richtig: {cards[card]}")
-                else:
-                    st.error(f"Answer: {cards[card]}")
-            if c2.button("Next card"):
-                st.session_state[f"card_{lesson}"] = random.choice([c for c in cards if c != card] or [card])
-                st.rerun()
+        mc_mode, type_mode = st.tabs(["1. Multiple choice", "2. Typing"])
+        legend = (
+            '<div class="gender-legend">'
+            '<span class="gender-der">der</span>'
+            '<span class="gender-die">die</span>'
+            '<span class="gender-das">das</span>'
+            "</div>"
+        )
+
+        with mc_mode:
+            mc_key = f"mc_card_{lesson}"
+            if mc_key not in st.session_state:
+                first = random.choice(list(cards))
+                st.session_state[mc_key] = (first, make_options(cards, first))
+            card, options = st.session_state[mc_key]
+            with st.container(border=True):
+                st.markdown(legend, unsafe_allow_html=True)
+                st.subheader(card)
+                choice = st.radio("Choose the German word", options, index=None, key=f"mc_{lesson}_{card}")
+                c1, c2 = st.columns(2)
+                if c1.button("Check", key=f"mc_check_{lesson}"):
+                    if choice is None:
+                        st.warning("Please choose an answer first.")
+                    elif choice == cards[card]:
+                        st.success(f"Richtig: {cards[card]}")
+                    else:
+                        st.error(f"Answer: {cards[card]}")
+                if c2.button("Next card", key=f"mc_next_{lesson}"):
+                    following = random.choice([c for c in cards if c != card] or [card])
+                    st.session_state[mc_key] = (following, make_options(cards, following))
+                    st.session_state.pop(f"mc_{lesson}_{following}", None)
+                    st.rerun()
+
+        with type_mode:
+            card = st.session_state.setdefault(f"card_{lesson}", random.choice(list(cards)))
+            with st.container(border=True):
+                st.markdown(legend, unsafe_allow_html=True)
+                st.subheader(card)
+                answer = st.text_input("German (with article)", key=f"answer_{lesson}_{card}")
+                c1, c2 = st.columns(2)
+                if c1.button("Check", key=f"type_check_{lesson}") and answer:
+                    if normalize(strip_plural(answer)) == normalize(strip_plural(cards[card])):
+                        st.success(f"Richtig: {cards[card]}")
+                    else:
+                        st.error(f"Answer: {cards[card]}")
+                if c2.button("Next card", key=f"type_next_{lesson}"):
+                    st.session_state[f"card_{lesson}"] = random.choice([c for c in cards if c != card] or [card])
+                    st.rerun()
 
 with listen_tab:
     render_lesson_header(lesson, summary="Audio folders, transcripts & answer keys (filtered to this Lektion)")
