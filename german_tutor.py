@@ -332,7 +332,8 @@ WORD_RE = r"[A-Za-zÄÖÜäöüß]{4,}"
 def find_dialogues(script: str):
     lines = [line.strip() for line in script.splitlines() if line.strip()]
     numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines))
-    res = get_client().models.generate_content(
+    client = get_client()  # keep a reference so the client is not closed mid-request
+    res = client.models.generate_content(
         model=MODEL,
         contents=(
             "These are numbered lines of a German listening transcript. Find each separate dialogue or audio text. "
